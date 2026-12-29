@@ -35,10 +35,12 @@ This project uses **OpenCV for Unity**.
 Please **PURCHASE** and install it from the Unity Asset Store:  
 [OpenCV for Unity](https://assetstore.unity.com/packages/tools/integration/opencv-for-unity-21088?locale=en-US)
 
-Tested with **OpenCV for Unity v3.0.3**.  
-**v3.0.3 or later is required.** OpenCV for Unity renamed its namespaces and class names
-(`OpenCVForUnity.UnityUtils` → `OpenCVForUnity.UnityIntegration`, `Utils` → `OpenCVMatUtils`, `ARUtils` → `OpenCVARUtils`),
+Tested with **OpenCV for Unity v3.0.5** (based on OpenCV 5.1.0).  
+**v3.0.4 or later is required.** OpenCV for Unity moved to OpenCV 5 in v3.0.4, which reorganized its modules and helper classes
+(`Calib3dModule` → `GeometryModule`, `OpenCVMatUtils` → `OpenCVMatUnityUtils`, `OpenCVForUnity.UnityIntegration.OpenCVARUtils` → `OpenCVForUnity.Extensions.OpenCVARUtils`),
 so this project will **not compile** with older versions.  
+If you need to use OpenCV for Unity **v3.0.3**, please use commit
+[`7052aa5`](https://github.com/TakashiYoshinaga/QuestArUcoMarkerTracking/tree/7052aa5) of this repository.  
 If you need to use OpenCV for Unity **v3.0.0 or earlier**, please use the
 [v1.0.0 release](https://github.com/TakashiYoshinaga/QuestArUcoMarkerTracking/releases/tag/v1.0.0)
 of this repository, which targets the previous API.
@@ -50,8 +52,8 @@ of this repository, which targets the previous API.
 > To deploy to an actual Quest device, the paid version from the Asset Store is required.
 
 ### SDK Requirements
-- **Unity**: `6000.3.2f1`
-- **Meta XR SDK**: `com.meta.xr.sdk.all` **v205 or later**  
+- **Unity**: `6000.6.12f1`
+- **Meta XR SDK**: `com.meta.xr.sdk.all` **v205 or later** (tested with v210)  
   Required for Passthrough Camera Access. Earlier versions do not allow camera access over **Quest Link**, so v205 or later is also needed to run the project in the Editor.
 
 ---

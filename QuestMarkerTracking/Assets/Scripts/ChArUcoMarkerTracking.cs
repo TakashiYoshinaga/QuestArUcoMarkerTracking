@@ -1,13 +1,16 @@
-using OpenCVForUnity.Calib3dModule;
 using OpenCVForUnity.CoreModule;
+using OpenCVForUnity.Extensions;
+using OpenCVForUnity.Extensions.SourceToMat;
+using OpenCVForUnity.GeometryModule;
 using OpenCVForUnity.ImgprocModule;
 using OpenCVForUnity.ObjdetectModule;
 using OpenCVForUnity.UnityIntegration;
-using OpenCVForUnity.UnityIntegration.Helper.Source2Mat;
-using static OpenCVForUnity.UnityIntegration.OpenCVARUtils;
+using static OpenCVForUnity.Extensions.OpenCVARUtils;
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using Vec3d = OpenCVForUnity.Extensions.Vec3d;
+using Vec4d = OpenCVForUnity.Extensions.Vec4d;
 
 namespace TryAR.MarkerTracking
 {
@@ -114,12 +117,12 @@ namespace TryAR.MarkerTracking
         /// <summary>
         /// Dictionary storing previous pose data for each marker ID for smoothing
         /// </summary>
-        private Dictionary<int, PoseData> _prevPoseDataDictionary = new Dictionary<int, PoseData>();
+        private Dictionary<int, Pose> _prevPoseDataDictionary = new Dictionary<int, Pose>();
 
         /// <summary>
         /// Previous pose data for the board for smoothing
         /// </summary>
-        private PoseData _prevPoseData = new PoseData();
+        private Pose _prevPoseData = new Pose();
 
         /// <summary>
         /// Temporary Texture2D for converting camera texture to OpenCV Mat.
@@ -265,7 +268,7 @@ namespace TryAR.MarkerTracking
         /// </summary>
         /// <param name="errorCode">Error code</param>
         /// <param name="message">Error message</param>
-        public void HandleError(Source2MatHelperErrorCode errorCode, string message)
+        public void HandleError(SourceToMatErrorCode errorCode, string message)
         {
             Debug.Log("ChArUco tracking error: " + errorCode + ":" + message);
         }
@@ -285,8 +288,8 @@ namespace TryAR.MarkerTracking
                 }
                 
                 // Convert camera texture to OpenCV Mat
-                OpenCVMatUtils.TextureToTexture2D(webCamTexture, m_cameraTexture);
-                OpenCVMatUtils.Texture2DToMat(m_cameraTexture, _originalWebcamMat);
+                OpenCVMatUnityUtils.TextureToTexture2D(webCamTexture, m_cameraTexture);
+                OpenCVMatUnityUtils.Texture2DToMat(m_cameraTexture, _originalWebcamMat);
                 
                 // Resize for processing
                 Imgproc.resize(_originalWebcamMat, _halfSizeMat, _halfSizeMat.size());
@@ -324,7 +327,7 @@ namespace TryAR.MarkerTracking
                 // Update result texture for visualization
                 if (resultTexture != null)
                 {
-                    OpenCVMatUtils.MatToTexture2D(_processingRgbMat, resultTexture);
+                    OpenCVMatUnityUtils.MatToTexture2D(_processingRgbMat, resultTexture);
                 }
             }
         }
@@ -348,16 +351,18 @@ namespace TryAR.MarkerTracking
                 _charucoCorners.total() != _charucoIds.total() || _charucoIds.total() < 4)
                 return;
                 
-            using (Mat rvec = new Mat(1, 1, CvType.CV_64FC3))
-            using (Mat tvec = new Mat(1, 1, CvType.CV_64FC3))
+            using (Mat rvec = new Mat(3, 1, CvType.CV_64FC1))
+            using (Mat tvec = new Mat(3, 1, CvType.CV_64FC1))
             using (Mat objectPoints = new Mat())
             using (Mat imagePoints = new Mat())
+            // OpenCV 5 may return the corners as a 1D Mat, so force an N x 1 layout before reading them row by row.
+            using (Mat charucoCorners_Nx1 = _charucoCorners.reshape(2, (int)_charucoCorners.total()))
             {
                 // Get object and image points for the solvePnP function
                 List<Mat> charucoCorners_list = new List<Mat>();
-                for (int i = 0; i < _charucoCorners.rows(); i++)
+                for (int i = 0; i < charucoCorners_Nx1.rows(); i++)
                 {
-                    charucoCorners_list.Add(_charucoCorners.row(i));
+                    charucoCorners_list.Add(charucoCorners_Nx1.row(i));
                 }
                 _charucoBoard.matchImagePoints(charucoCorners_list, _charucoIds, objectPoints, imagePoints);
                 
@@ -367,7 +372,7 @@ namespace TryAR.MarkerTracking
                 
                 try
                 {
-                    Calib3d.solvePnP(objectPoints_p3f, imagePoints_p3f, _cameraIntrinsicMatrix, 
+                    Geometry.solvePnP(objectPoints_p3f, imagePoints_p3f, _cameraIntrinsicMatrix, 
                         _cameraDistortionCoeffs, rvec, tvec);
                         
                     // Convert to Unity coordinate system
@@ -376,26 +381,29 @@ namespace TryAR.MarkerTracking
                     double[] tvecArr = new double[3];
                     tvec.get(0, 0, tvecArr);
                     PoseData poseData = OpenCVARUtils.ConvertRvecTvecToPoseData(rvecArr, tvecArr);
+                    Pose pose = new Pose(poseData.ToVector3(), poseData.ToQuaternion());
                     
                     // Rotate 180 degrees around X-axis to align Z-axis direction with ArUco coordinate system
-                    poseData.Rot = poseData.Rot * Quaternion.Euler(180, 0, 0);
+                    pose.rotation = pose.rotation * Quaternion.Euler(180, 0, 0);
                     
                     // Apply low-pass filter if we have previous pose data
-                    if (_prevPoseData.Pos != Vector3.zero)
+                    if (_prevPoseData.position != Vector3.zero)
                     {
                         float t = _poseFilterCoefficient;
                         
                         // Filter position with linear interpolation
-                        poseData.Pos = Vector3.Lerp(poseData.Pos, _prevPoseData.Pos, t);
+                        pose.position = Vector3.Lerp(pose.position, _prevPoseData.position, t);
                         
                         // Filter rotation with spherical interpolation
-                        poseData.Rot = Quaternion.Slerp(poseData.Rot, _prevPoseData.Rot, t);
+                        pose.rotation = Quaternion.Slerp(pose.rotation, _prevPoseData.rotation, t);
                     }
                     
                     // Store current pose for next frame
-                    _prevPoseData = poseData;
+                    _prevPoseData = pose;
                     
                     // Convert pose to matrix and apply to game object
+                    poseData.Translation = new Vec3d(pose.position.x, pose.position.y, pose.position.z);
+                    poseData.Rotation = new Vec4d(pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w);
                     var arMatrix = OpenCVARUtils.ConvertPoseDataToMatrix(ref poseData, true);
                     arMatrix = camTransform.localToWorldMatrix * arMatrix;
                     OpenCVARUtils.SetTransformFromMatrix(targetObject.transform, ref arMatrix);

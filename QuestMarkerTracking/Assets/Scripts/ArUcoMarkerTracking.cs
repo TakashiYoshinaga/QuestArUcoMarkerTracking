@@ -1,13 +1,16 @@
-using OpenCVForUnity.Calib3dModule;
 using OpenCVForUnity.CoreModule;
+using OpenCVForUnity.Extensions;
+using OpenCVForUnity.Extensions.SourceToMat;
+using OpenCVForUnity.GeometryModule;
 using OpenCVForUnity.ImgprocModule;
 using OpenCVForUnity.ObjdetectModule;
 using OpenCVForUnity.UnityIntegration;
-using OpenCVForUnity.UnityIntegration.Helper.Source2Mat;
-using static OpenCVForUnity.UnityIntegration.OpenCVARUtils;
+using static OpenCVForUnity.Extensions.OpenCVARUtils;
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using Vec3d = OpenCVForUnity.Extensions.Vec3d;
+using Vec4d = OpenCVForUnity.Extensions.Vec4d;
 
 namespace TryAR.MarkerTracking
 {
@@ -89,7 +92,7 @@ namespace TryAR.MarkerTracking
         /// <summary>
         /// Dictionary storing previous pose data for each marker ID for smoothing
         /// </summary>
-        private Dictionary<int, PoseData> _prevPoseDataDictionary = new Dictionary<int, PoseData>();
+        private Dictionary<int, Pose> _prevPoseDataDictionary = new Dictionary<int, Pose>();
 
         /// <summary>
         /// Temporary Texture2D for converting camera texture to OpenCV Mat.
@@ -211,7 +214,7 @@ namespace TryAR.MarkerTracking
         /// </summary>
         /// <param name="errorCode">Error code</param>
         /// <param name="message">Error message</param>
-        public void HandleError(Source2MatHelperErrorCode errorCode, string message)
+        public void HandleError(SourceToMatErrorCode errorCode, string message)
         {
             Debug.Log("ArUco tracking error: " + errorCode + ":" + message);
         }
@@ -231,8 +234,8 @@ namespace TryAR.MarkerTracking
                 }
                 
                 // Convert camera texture to OpenCV Mat
-                OpenCVMatUtils.TextureToTexture2D(webCamTexture, m_cameraTexture);
-                OpenCVMatUtils.Texture2DToMat(m_cameraTexture, _originalWebcamMat);
+                OpenCVMatUnityUtils.TextureToTexture2D(webCamTexture, m_cameraTexture);
+                OpenCVMatUnityUtils.Texture2DToMat(m_cameraTexture, _originalWebcamMat);
                 
                 // Resize for processing
                 Imgproc.resize(_originalWebcamMat, _halfSizeMat, _halfSizeMat.size());
@@ -259,7 +262,7 @@ namespace TryAR.MarkerTracking
                 // Update result texture for visualization
                 if (resultTexture != null)
                 {
-                    OpenCVMatUtils.MatToTexture2D(_processingRgbMat, resultTexture);
+                    OpenCVMatUnityUtils.MatToTexture2D(_processingRgbMat, resultTexture);
                 }
             }
         }
@@ -285,23 +288,29 @@ namespace TryAR.MarkerTracking
                 new Point3(-_markerLength / 2f, -_markerLength / 2f, 0)
             ))
             {
+                // Read all marker IDs at once. OpenCV 5 may return them as a 1D Mat, so (row, col) access per marker is not safe.
+                int[] markerIds = new int[_detectedMarkerIds.total()];
+                if (markerIds.Length != _detectedMarkerCorners.Count)
+                    return;
+                _detectedMarkerIds.get(0, 0, markerIds);
+
                 // Process each detected marker
                 for (int i = 0; i < _detectedMarkerCorners.Count; i++)
                 {
                     // Get marker ID
-                    int currentMarkerId = (int)_detectedMarkerIds.get(i, 0)[0];
+                    int currentMarkerId = markerIds[i];
                     
                     // Check if this marker has a corresponding game object
                     if (!arObjects.TryGetValue(currentMarkerId, out GameObject targetObject) || targetObject == null)
                         continue;
                     
-                    using (Mat rotationVec = new Mat(1, 1, CvType.CV_64FC3))
-                    using (Mat translationVec = new Mat(1, 1, CvType.CV_64FC3))
+                    using (Mat rotationVec = new Mat(3, 1, CvType.CV_64FC1))
+                    using (Mat translationVec = new Mat(3, 1, CvType.CV_64FC1))
                     using (Mat corner_4x1 = _detectedMarkerCorners[i].reshape(2, 4))
                     using (MatOfPoint2f imagePoints = new MatOfPoint2f(corner_4x1))
                     {
                         // Solve PnP to get marker pose
-                        Calib3d.solvePnP(objectPoints, imagePoints, _cameraIntrinsicMatrix, _cameraDistortionCoeffs, rotationVec, translationVec);
+                        Geometry.solvePnP(objectPoints, imagePoints, _cameraIntrinsicMatrix, _cameraDistortionCoeffs, rotationVec, translationVec);
                         
                         // Convert to Unity coordinate system
                         double[] rvecArr = new double[3];
@@ -309,30 +318,33 @@ namespace TryAR.MarkerTracking
                         double[] tvecArr = new double[3];
                         translationVec.get(0, 0, tvecArr);
                         PoseData poseData = OpenCVARUtils.ConvertRvecTvecToPoseData(rvecArr, tvecArr);
+                        Pose pose = new Pose(poseData.ToVector3(), poseData.ToQuaternion());
 
                         // Get previous pose for this marker (or create new)
-                        if (!_prevPoseDataDictionary.TryGetValue(currentMarkerId, out PoseData prevPose))
+                        if (!_prevPoseDataDictionary.TryGetValue(currentMarkerId, out Pose prevPose))
                         {
-                            prevPose = new PoseData();
+                            prevPose = new Pose();
                             _prevPoseDataDictionary[currentMarkerId] = prevPose;
                         }
 
                         // Apply low-pass filter if we have previous pose data
-                        if (prevPose.Pos != Vector3.zero)
+                        if (prevPose.position != Vector3.zero)
                         {
                             float t = _poseFilterCoefficient;
                             
                             // Filter position with linear interpolation
-                            poseData.Pos = Vector3.Lerp(poseData.Pos, prevPose.Pos, t);
+                            pose.position = Vector3.Lerp(pose.position, prevPose.position, t);
                             
                             // Filter rotation with spherical interpolation
-                            poseData.Rot = Quaternion.Slerp(poseData.Rot, prevPose.Rot, t);
+                            pose.rotation = Quaternion.Slerp(pose.rotation, prevPose.rotation, t);
                         }
                         
                         // Store current pose for next frame
-                        _prevPoseDataDictionary[currentMarkerId] = poseData;
+                        _prevPoseDataDictionary[currentMarkerId] = pose;
 
                         // Convert pose to matrix and apply to game object
+                        poseData.Translation = new Vec3d(pose.position.x, pose.position.y, pose.position.z);
+                        poseData.Rotation = new Vec4d(pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w);
                         var arMatrix = OpenCVARUtils.ConvertPoseDataToMatrix(ref poseData, true);
                         arMatrix = camTransform.localToWorldMatrix * arMatrix;
                         OpenCVARUtils.SetTransformFromMatrix(targetObject.transform, ref arMatrix);

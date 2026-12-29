@@ -75,3 +75,7 @@ crashlytics-build.properties
 QuestMarkerTracking/Assets/OpenCVForUnity
 QuestMarkerTracking/Assets/OpenCVForUnity.meta
 .DS_Store
+
+# Meta XR DevAgent settings (contains a local access token)
+DevAgentSettings.asset
+DevAgentSettings.asset.meta
